@@ -568,6 +568,35 @@ class TestGitChecker(unittest.IsolatedAsyncioTestCase):
         self.assertIn("https://example.com/test.git", str(ctx.exception))
         self.assertIn(r"^v([\d.]+)$", str(ctx.exception))
 
+    async def test_constraints_excluding_all_tags(self):
+        source = {
+            "type": "git",
+            "url": "https://example.com/test.git",
+            "commit": "commit3",
+            "x-checker-data": {
+                "type": "git",
+                "tag-pattern": r"^v([\d.]+)$",
+                "versions": {">": "2.0.0"},
+            },
+        }
+        for tag, raises in (("v2.0.0", False), ("notaversion", True)):
+            with self.subTest(tag=tag):
+                data = ExternalGitRepo.from_source_impl("test.git", source)
+                with mock.patch(
+                    "src.checkers.gitchecker.git_ls_remote",
+                    return_value={f"refs/tags/{tag}": "commit2"},
+                ):
+                    if raises:
+                        with self.assertRaises(CheckerQueryError):
+                            await GitChecker._check_has_new(data)
+                    else:
+                        with self.assertLogs("src.checkers.gitchecker", "INFO") as logs:
+                            await GitChecker._check_has_new(data)
+                        self.assertIn("(newest v2.0.0)", logs.output[0])
+                        self.assertIn("No update for commit3:", logs.output[0])
+                        self.assertIsNone(data.new_version)
+                        self.assertIn(data.State.LATEST, data.state)
+
     async def test_exclude_versions(self):
         cases = [
             {

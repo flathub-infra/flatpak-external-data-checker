@@ -186,6 +186,20 @@ class GitChecker(Checker):
                 to_version=lambda t: t.parsed_version,
                 sort=sort_tags,
             )
+            if matching_tags and not sorted_tags:
+                log.info(
+                    "No update for %s: versions %s exclude every tag of %s "
+                    "matching '%s' (newest %s); check versions if an update "
+                    "was expected",
+                    external_data.current_version.commit
+                    or external_data.current_version.tag,
+                    external_data.checker_data["versions"],
+                    external_data.current_version.url,
+                    tag_re.pattern,
+                    max(matching_tags).tag,
+                )
+                external_data.state |= external_data.State.LATEST
+                return
         elif sort_tags:
             sorted_tags = sorted(matching_tags)
         else:
