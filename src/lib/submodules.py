@@ -424,12 +424,23 @@ class SubmoduleChecker:
             except CheckerError:
                 git(checkout, "fetch", "--no-tags", "--depth=1", "--", url, current)
             git(checkout, "checkout", "--detach", current)
+            try:
+                old = self._snapshot(
+                    checkout, references, validate_paths_only=current == candidate
+                )
+            except (CheckerError, OSError, subprocess.TimeoutExpired) as error:
+                raise CheckerError(
+                    f"Cannot validate pinned commit {current}"
+                ) from error
             if current == candidate:
-                self._snapshot(checkout, references, validate_paths_only=True)
                 return None
-            old = self._snapshot(checkout, references)
             git(checkout, "checkout", "--detach", candidate)
-            new = self._snapshot(checkout, references)
+            try:
+                new = self._snapshot(checkout, references)
+            except (CheckerError, OSError, subprocess.TimeoutExpired) as error:
+                raise CheckerError(
+                    f"Rejected candidate commit {candidate} (pinned at {current})"
+                ) from error
         changed = tuple(
             sorted(
                 file

@@ -170,14 +170,19 @@ class TestSubmodules(unittest.IsolatedAsyncioTestCase):
         self.write_manifest(
             {"id": "org.test.App", "modules": ["shared-modules/missing.json"]}
         )
-        checker = ManifestChecker(str(self.manifest))
-        await checker.check()
-        errors = checker.get_report_errors()
-        self.assertEqual(len(errors), 1)
-        self.assertIn(
-            "Referenced file missing from submodule: missing.json", str(errors[0])
+        expected = (
+            f"Submodule shared-modules: Cannot validate pinned commit {self.old}: "
+            "Referenced file missing from submodule: missing.json"
         )
-        self.assertEqual(checker.submodule_checker.updates, [])
+        for candidate_has_file in (False, True):
+            with self.subTest(candidate_has_file=candidate_has_file):
+                if candidate_has_file:
+                    self.write_module("missing.json", {"name": "missing"})
+                    self.commit(self.remote)
+                checker = ManifestChecker(str(self.manifest))
+                await checker.check()
+                self.assertEqual(list(map(str, checker.get_errors())), [expected])
+                self.assertEqual(checker.submodule_checker.updates, [])
 
     async def test_unchanged_pin_does_not_parse_oversized_manifest(self):
         checker = ManifestChecker(str(self.manifest))
@@ -622,11 +627,29 @@ class TestSubmodules(unittest.IsolatedAsyncioTestCase):
 
     async def test_missing_referenced_manifest_blocks_update(self):
         (self.remote / "used.json").unlink()
-        self.commit(self.remote)
-        checker = ManifestChecker(str(self.manifest))
-        await checker.check()
-        self.assertEqual(checker.submodule_checker.updates, [])
-        self.assertIn("Referenced file missing", str(checker.get_errors()[0]))
+        candidate = self.commit(self.remote)
+        destination = self.directory / "report.json"
+        args = main.parse_cli_args(
+            [str(self.manifest), "--edit-only", "--report-json", str(destination)]
+        )
+        expected = (
+            f"Submodule shared-modules: Rejected candidate commit {candidate} "
+            f"(pinned at {self.old}): Referenced file missing from submodule: used.json"
+        )
+
+        with self.assertLogs("src.main", level="WARNING") as logs:
+            self.assertEqual(await main.run_with_args(args), (0, 1, False))
+
+        report = json.loads(destination.read_text())
+        validate_report(report)
+        self.assertEqual(
+            report["errors"], [{"type": "CheckerError", "message": expected}]
+        )
+        self.assertIn(expected, "\n".join(logs.output))
+        self.assertEqual(report["delivery"], "no_changes")
+        self.assertEqual(report["submodules"], [])
+        self.assertEqual(self.git(self.shared, "rev-parse", "HEAD"), self.old)
+        self.assertEqual(self.git(self.root, "status", "--porcelain"), "")
 
     async def test_dirty_submodule_is_not_overwritten(self):
         self.write_module("used.json", {"name": "new"})
