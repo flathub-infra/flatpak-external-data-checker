@@ -73,6 +73,7 @@ class TestReportSchema(unittest.TestCase):
         }
         for outcome in (
             "created",
+            "reopened",
             "existing_open",
             "existing_closed",
             "existing_merged",

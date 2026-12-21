@@ -39,6 +39,7 @@ from enum import IntFlag
 from pathlib import Path
 
 from github import Github, GithubException
+from github.PullRequest import PullRequest
 
 from . import manifest
 from .lib.errors import ManifestLoadError
@@ -494,13 +495,19 @@ def open_pr(
     )
     pr_message = "\n\n---\n\n".join(part for part in (pr_message, DISCLAIMER) if part)
 
+    update_branch = re.compile(rf"update-(?:{re.escape(base)}-)?[0-9a-f]{{7}}")
     prs = origin_repo.get_pulls(state="all", base=base, head=head)
 
     # If the maintainer has closed our last PR or it was merged,
     # we don't want to open another one.
     closed_prs = [pr for pr in prs if pr.state == "closed"]
+    superseded = None
     for pr in closed_prs:
         merged = pr.is_merged()
+        closer = None if merged else pr.as_issue().closed_by
+        if closer is not None and closer.login == pr.user.login:
+            superseded = pr
+            continue
         if report is not None:
             report["pull_request"] = {
                 "url": pr.html_url,
@@ -513,17 +520,17 @@ def open_pr(
         )
         return True
 
+    updates = [
+        pr
+        for pr in origin_repo.get_pulls(state="open", base=base)
+        if pr.head.repo is not None
+        and pr.head.repo.full_name == repo.full_name
+        and update_branch.fullmatch(pr.head.ref)
+    ]
     open_prs = [pr for pr in prs if pr.state == "open"]
     if not open_prs:
         # Merging the base branch changes a PR's tree but not its branch name.
-        update_branch = re.compile(rf"update-(?:{re.escape(base)}-)?[0-9a-f]{{7}}")
-        for pr in origin_repo.get_pulls(state="open", base=base):
-            if (
-                pr.head.repo is None
-                or pr.head.repo.full_name != repo.full_name
-                or not update_branch.fullmatch(pr.head.ref)
-            ):
-                continue
+        for pr in updates:
             pr_commit = pr.head.repo.get_commit(pr.head.sha)
             if pr_commit.commit.tree.sha == change.commit:
                 open_prs.append(pr)
@@ -567,7 +574,27 @@ def open_pr(
                         raise
                     log.info("Merged PR branch %s is already deleted", pr.head.ref)
 
+        close_superseded(pr, updates)
         return True
+
+    if superseded is not None:
+        try:
+            superseded.edit(state="open")
+        except GithubException:
+            log.warning(
+                "Could not reopen superseded PR %s",
+                superseded.html_url,
+                exc_info=True,
+            )
+        else:
+            log.info("Reopened superseded PR %s", superseded.html_url)
+            if report is not None:
+                report["pull_request"] = {
+                    "url": superseded.html_url,
+                    "outcome": "reopened",
+                }
+            close_superseded(superseded, updates)
+            return True
 
     # An empty lease requires the remote ref to be absent, even if another
     # writer creates it after the PR lookup.
@@ -632,7 +659,20 @@ def open_pr(
     if pr_labels:
         log.info("Adding labels to PR: %s", ", ".join(pr_labels))
         pr.set_labels(*pr_labels)
+    close_superseded(pr, updates)
     return True
+
+
+def close_superseded(current: PullRequest, updates: list[PullRequest]) -> None:
+    author = current.user.login
+    for pr in updates:
+        if pr.number == current.number or pr.user.login != author:
+            continue
+        if any(c.author is None or c.author.login != author for c in pr.get_commits()):
+            continue
+        pr.create_issue_comment(f"Superseded by #{current.number}.")
+        pr.edit(state="closed")
+        log.info("Closed superseded PR %s", pr.html_url)
 
 
 def parse_cli_args(cli_args=None):

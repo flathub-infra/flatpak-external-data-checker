@@ -320,11 +320,11 @@ class TestEntrypoint(unittest.IsolatedAsyncioTestCase):
                 opened = MagicMock(state="open")
                 opened.html_url = "https://github.com/flathub/app/pull/2"
                 opened.mergeable = False
-                repo.get_pulls.side_effect = [[closed], [opened]]
+                repo.get_pulls.side_effect = [[closed], [opened], []]
                 self.assertEqual(await main.run_with_args(args), (4, 0, True))
                 self.assertEqual(
                     [call.kwargs["base"] for call in repo.get_pulls.call_args_list],
-                    ["branch/24.08", "branch/25.08"],
+                    ["branch/24.08", "branch/25.08", "branch/25.08"],
                 )
                 repo.create_pull.assert_not_called()
                 for pr in (closed, opened):
@@ -1774,6 +1774,87 @@ class TestOpenPR(unittest.TestCase):
                 repo.create_pull.assert_called_once()
                 if mismatch != "tree":
                     repo.get_commit.assert_not_called()
+
+    def _bot_pr(self, repo, number, branch, commit_authors=("bot",), author="bot"):
+        pr = MagicMock(state="open", number=number)
+        pr.html_url = f"https://github.com/owner/repo/pull/{number}"
+        pr.user.login = author
+        pr.head.ref = branch
+        pr.head.repo = repo
+        pr.get_commits.return_value = [
+            MagicMock(author=None if login is None else MagicMock(login=login))
+            for login in commit_authors
+        ]
+        return pr
+
+    @patch("subprocess.check_output", return_value=b"https://github.com/owner/repo\n")
+    @patch("src.main.Github")
+    def test_new_update_closes_superseded_bot_prs(self, mock_github, mock_output):
+        _, _, repo = self._setup_mocks(mock_github)
+        new = self._bot_pr(repo, 9, "update-main-abc1234")
+        repo.create_pull.return_value = new
+        superseded = self._bot_pr(repo, 5, "update-main-1111111")
+        kept = [
+            self._bot_pr(repo, 6, "update-main-2222222", ("bot", "maintainer")),
+            self._bot_pr(repo, 7, "update-main-3333333", ("bot", None)),
+            self._bot_pr(repo, 8, "update-main-4444444", author="maintainer"),
+        ]
+        repo.get_pulls.side_effect = [[], [superseded, *kept]]
+
+        with (
+            patch.dict(os.environ, {"GITHUB_TOKEN": "fake-token"}),
+            patch("builtins.open", side_effect=FileNotFoundError),
+        ):
+            self.assertTrue(main.open_pr(self._make_change()))
+
+        superseded.create_issue_comment.assert_called_once_with("Superseded by #9.")
+        superseded.edit.assert_called_once_with(state="closed")
+        for pr in (new, *kept):
+            pr.edit.assert_not_called()
+
+    @patch("subprocess.check_output", return_value=b"https://github.com/owner/repo\n")
+    @patch("src.main.Github")
+    def test_superseded_pr_is_reopened_when_its_update_returns(
+        self, mock_github, mock_output
+    ):
+        for closer, reopens in (("bot", True), ("bot", False), ("maintainer", False)):
+            with (
+                self.subTest(closer=closer, reopens=reopens),
+                patch.dict(os.environ, {"GITHUB_TOKEN": "fake-token"}),
+                patch("builtins.open", side_effect=FileNotFoundError),
+            ):
+                self.push.reset_mock()
+                _, _, repo = self._setup_mocks(mock_github)
+                old = self._bot_pr(repo, 5, "update-main-abc1234")
+                old.state = "closed"
+                old.is_merged.return_value = False
+                old.as_issue.return_value.closed_by.login = closer
+                if not reopens:
+                    old.edit.side_effect = main.GithubException(422)
+                newer = self._bot_pr(repo, 6, "update-main-1111111")
+                repo.get_pulls.side_effect = [[old], [newer]]
+                repo.create_pull.return_value = self._bot_pr(repo, 9, "update-abc1234")
+                report = {}
+
+                self.assertTrue(main.open_pr(self._make_change(), report=report))
+
+                if closer == "maintainer":
+                    old.edit.assert_not_called()
+                    repo.create_pull.assert_not_called()
+                    newer.edit.assert_not_called()
+                    continue
+                old.edit.assert_any_call(state="open")
+                self.assertEqual(repo.create_pull.called, not reopens)
+                self.assertEqual(self.push.called, not reopens)
+                if reopens:
+                    self.assertEqual(
+                        report["pull_request"],
+                        {"url": old.html_url, "outcome": "reopened"},
+                    )
+                newer.create_issue_comment.assert_called_once_with(
+                    f"Superseded by #{5 if reopens else 9}."
+                )
+                newer.edit.assert_called_once_with(state="closed")
 
     @patch("subprocess.check_output", return_value=b"https://github.com/owner/repo\n")
     @patch("src.main.check_call")

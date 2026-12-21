@@ -69,7 +69,7 @@
       "type": "object",
       "properties": {
         "url": { "type": "string", "format": "uri" },
-        "outcome": { "enum": [ "created", "existing_open", "existing_closed", "existing_merged", "merged" ], "description": "created and merged mean the checker took that action during this run. Values starting with existing_ describe a pull request that already existed." }
+        "outcome": { "enum": [ "created", "reopened", "existing_open", "existing_closed", "existing_merged", "merged" ], "description": "created, reopened and merged mean the checker took that action during this run. Values starting with existing_ describe a pull request that already existed." }
       },
       "required": [ "url", "outcome" ],
       "additionalProperties": false
