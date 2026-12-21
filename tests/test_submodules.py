@@ -129,6 +129,17 @@ class TestSubmodules(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(checker.submodule_checker.updates, [])
         self.assertEqual(checker.update_manifests(), [])
 
+    async def test_update_pins_last_commit_touching_used_files(self):
+        self.write_module("used.json", {"name": "new", "sources": []})
+        relevant = self.commit(self.remote)
+        self.write_module("unused.json", {"name": "unused"})
+        self.commit(self.remote)
+        checker = await self.checker()
+        self.assertEqual(
+            [update.candidate for update in checker.submodule_checker.updates],
+            [relevant],
+        )
+
     async def test_custom_submodule_path_preserves_reference_checks(self):
         self.git(self.root, "mv", "shared-modules", "flathub-shared-modules")
         (self.root / "local.json").write_text(

@@ -441,6 +441,15 @@ class SubmoduleChecker:
                 raise CheckerError(
                     f"Rejected candidate commit {candidate} (pinned at {current})"
                 ) from error
+            if old != new:
+                candidate = git(
+                    checkout,
+                    "rev-list",
+                    "-1",
+                    candidate,
+                    "--",
+                    *(f":(literal){file}" for file in old.keys() | new.keys()),
+                ).strip()
         changed = tuple(
             sorted(
                 file
