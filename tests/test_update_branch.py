@@ -44,23 +44,58 @@ class TestUpdateBranch(unittest.TestCase):
             result = main.open_pr(self.change, fork=False)
         return result, run
 
-    def test_new_branch(self):
-        result, run = self.run_open_pr()
-        self.assertTrue(result)
-        run.assert_called_once_with(
+    def assert_push_command(self, run):
+        run.assert_called_once()
+        args = run.call_args.args[0]
+        self.assertNotIn("test-secret", " ".join(args))
+        push_index = args.index("push")
+        self.assertEqual(
+            args[push_index:],
             [
-                "git",
                 "push",
                 "--porcelain",
                 "--force-with-lease=refs/heads/update-master-9416508:",
-                "https://x-access-token:test-secret@github.com/owner/repo",
+                "https://github.com/owner/repo",
                 "HEAD:refs/heads/update-master-9416508",
             ],
-            capture_output=True,
-            text=True,
-            check=False,
         )
+        return args[:push_index]
+
+    def test_new_branch(self):
+        result, run = self.run_open_pr()
+        self.assertTrue(result)
+        self.assert_push_command(run)
         self.repo.create_pull.assert_called_once()
+
+    def test_push_credentials_only_for_github_https(self):
+        _, run = self.run_open_pr()
+        git = self.assert_push_command(run)
+        for url in (
+            "https://github.com",
+            "http://github.com",
+            "https://github.com.example.org",
+        ):
+            with self.subTest(url=url):
+                result = subprocess.run(
+                    [*git, "credential", "fill"],
+                    input=f"url={url}/owner/repo\n\n",
+                    env={
+                        "GITHUB_TOKEN": "test-secret",
+                        "GIT_CONFIG_GLOBAL": os.devnull,
+                        "GIT_CONFIG_NOSYSTEM": "1",
+                        "GIT_TERMINAL_PROMPT": "0",
+                    },
+                    cwd="/",
+                    capture_output=True,
+                    text=True,
+                    check=False,
+                )
+                if url == "https://github.com":
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("username=x-access-token", result.stdout)
+                    self.assertIn("password=test-secret", result.stdout)
+                else:
+                    self.assertNotIn("test-secret", result.stdout + result.stderr)
 
     def check_collision(self, status):
         with self.assertLogs("src.main", "ERROR") as logs:
