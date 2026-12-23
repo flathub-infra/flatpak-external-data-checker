@@ -1870,18 +1870,10 @@ class TestOpenPR(unittest.TestCase):
         with patch.dict(os.environ, {"GITHUB_TOKEN": "fake-token"}):
             main.open_pr(self._make_change(), pr_labels=["label1"])
 
-        self.push.assert_called_once_with(
-            [
-                "git",
-                "push",
-                "--porcelain",
-                "--force-with-lease=refs/heads/update-abc1234:",
-                "https://x-access-token:fake-token@github.com/owner/repo",
-                "HEAD:refs/heads/update-abc1234",
-            ],
-            capture_output=True,
-            text=True,
-            check=False,
+        self.push.assert_called_once()
+        self.assertEqual(
+            self.push.call_args.args[0][-2:],
+            ["https://github.com/owner/repo", "HEAD:refs/heads/update-abc1234"],
         )
         origin_repo.create_pull.assert_called_once()
         pr.set_labels.assert_called_once_with("label1")

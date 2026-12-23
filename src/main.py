@@ -407,7 +407,7 @@ def open_pr(
         log.debug("origin repo not writable; creating fork")
         repo = origin_repo.create_fork()
 
-    remote_url = f"https://x-access-token:{github_token}@github.com/{repo.full_name}"
+    remote_url = f"https://github.com/{repo.full_name}"
 
     base = change.base_branch or origin_repo.default_branch
 
@@ -602,6 +602,13 @@ def open_pr(
     push_result = subprocess.run(
         [
             "git",
+            "-c",
+            "credential.helper=",
+            "-c",
+            "credential.https://github.com.helper="
+            '!github_credentials() { if test "$1" = get; then '
+            'printf "username=x-access-token\\npassword=%s\\n" "$GITHUB_TOKEN"; '
+            "fi; }; github_credentials",
             "push",
             "--porcelain",
             f"--force-with-lease={ref}:",
