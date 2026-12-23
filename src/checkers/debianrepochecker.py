@@ -45,7 +45,7 @@ import apt_pkg
 
 from ..lib import HTTP_CHUNK_SIZE, NETWORK_ERRORS
 from ..lib.checksums import MultiDigest
-from ..lib.errors import CheckerFetchError, CheckerQueryError
+from ..lib.errors import CheckerFetchError, CheckerMetadataError, CheckerQueryError
 from ..lib.externaldata import ExternalBase, ExternalFile
 from ..lib.utils import get_timestamp_from_url
 from . import Checker
@@ -154,9 +154,21 @@ class DebianRepoChecker(Checker):
         "type": "object",
         "properties": {
             "package-name": {"type": "string"},
-            "root": {"type": "string"},
-            "dist": {"type": "string"},
-            "component": {"type": "string"},
+            # These values become part of an apt sources.list. apt starts the
+            # program named before the first colon of "root". It also decodes %xx,
+            # so encoded control characters are refused as well.
+            "root": {
+                "type": "string",
+                "pattern": r"\Ahttps?://(?:[^\s\x00-\x1f\x7f\[\]\"#%]|%(?:[2-6][0-9A-Fa-f]|7[0-9A-Ea-e]|[89A-Fa-f][0-9A-Fa-f]))+\Z",
+            },
+            "dist": {
+                "type": "string",
+                "pattern": r"\A[^\s\x00-\x1f\x7f\[\]\"#%]+\Z",
+            },
+            "component": {
+                "type": "string",
+                "pattern": r"\A[^\x00-\x08\x0a-\x1f\x7f\[\]\"#%]*\Z",
+            },
             "source": {"type": "boolean"},
         },
         "required": ["package-name", "root", "dist"],
@@ -251,6 +263,8 @@ class DebianRepoChecker(Checker):
 
     def _translate_arch(self, arch: str) -> str:
         # Because architecture names in Debian differ from Flatpak's
+        if not re.fullmatch(r"[a-z0-9_-]+", arch):
+            raise CheckerMetadataError(f"Invalid architecture: {arch!r}")
         arches = {"x86_64": "amd64", "arm": "armel", "aarch64": "arm64"}
         return arches.get(arch, arch)
 

@@ -15,7 +15,7 @@ from src.checkers.debianrepochecker import (
     _changelog_url,
 )
 from src.lib.checksums import MultiDigest
-from src.lib.errors import CheckerFetchError, CheckerQueryError
+from src.lib.errors import CheckerFetchError, CheckerMetadataError, CheckerQueryError
 from src.lib.externaldata import ExternalBase
 from src.lib.utils import init_logging
 from src.manifest import ManifestChecker
@@ -219,6 +219,58 @@ class TestDebianRepoCheckerErrors(unittest.IsolatedAsyncioTestCase):
             if target == "apt.Cache":
                 self.cache_factory = patched
                 self.cache = patched.return_value
+
+    async def assert_metadata_rejected(self, source):
+        self.cache_factory.reset_mock()
+        manifest = ManifestChecker(write_sources(self, source))
+
+        await manifest.check()
+
+        (error,) = manifest.get_errors()
+        self.assertIsInstance(error, CheckerMetadataError)
+        self.cache_factory.assert_not_called()
+
+    async def test_sources_list_injection_is_rejected(self):
+        method = "../../../../tmp/check.sh:/x"
+        injected_line = f"\ndeb [trusted=yes] {method} stable main\n#"
+        cases = (
+            ("root", method),
+            ("dist", f"stable main{injected_line}"),
+            ("component", f"main{injected_line}"),
+            ("only-arches", f"amd64] {method} stable main #"),
+        )
+
+        for field, value in cases:
+            with self.subTest(field=field):
+                source = debian_source()
+                target = source if field == "only-arches" else source["x-checker-data"]
+                target[field] = [value] if field == "only-arches" else value
+                await self.assert_metadata_rejected(source)
+
+    async def test_source_control_characters_are_rejected(self):
+        cases = (
+            ("root", "http://deb.debian.org/debian\x00"),
+            ("root", "http://deb.debian.org/debian\x7f"),
+            ("root", "http://deb.debian.org/debian#"),
+            ("root", "http://deb.debian.org/debian%7F"),
+            ("dist", "stable\x00"),
+            ("dist", "stable\x01"),
+            ("dist", "stable\x7f"),
+            ("component", "main\x00"),
+            ("component", "main\x0b"),
+            ("component", "main\x0c"),
+            ("component", "main\x0d"),
+            ("component", "main\x7f"),
+        )
+
+        for field, value in cases:
+            with self.subTest(field=field, value=repr(value)):
+                source = debian_source()
+                source["x-checker-data"][field] = value
+                data = ExternalBase.from_source("sources.json", source)
+                with self.assertRaises(CheckerMetadataError):
+                    await self.checker.validate_checker_data(data)
+                self.cache_factory.assert_not_called()
 
     async def test_missing_binary_package(self):
         self.cache.__getitem__.side_effect = KeyError("apt")
